@@ -1,25 +1,20 @@
-name: Deploy static site to GitHub Pages
+name: Test and deploy
 
 on:
   push:
     branches: ['main']
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: 'pages'
+  group: deploy-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
     runs-on: ubuntu-latest
 
     steps:
@@ -38,15 +33,52 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Deploy to Cloudflare
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::尚未設定 CLOUDFLARE_API_TOKEN，略過部署"
+          else
+            npx wrangler deploy
+          fi
+
+  # 舊的 GitHub Pages 網址改為轉址；設定 repository variable APP_URL 後才會執行
+  redirect-pages:
+    needs: deploy
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.APP_URL != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Write redirect page
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          mkdir site
+          printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=%s"><a href="%s">網站已搬家</a>' "$APP_URL" "$APP_URL" > site/index.html
+          cp site/index.html site/404.html
+
       - name: Setup Pages
         uses: actions/configure-pages@v6
-        with:
-          enablement: true
-      
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: './dist'
+          path: './site'
 
       - name: Deploy to GitHub Pages
         id: deployment

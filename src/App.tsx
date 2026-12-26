@@ -1,61 +1,27 @@
-import { useState } from 'react'
+import { lazy, Suspense } from 'react'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 
-import './App.css'
+import HomePage from './pages/HomePage.tsx'
+import JoinPage from './pages/JoinPage.tsx'
 
-import HomeView from './views/HomeView'
-import CommanderView from './views/CommanderView'
-import AgentView from './views/AgentView'
-import type { ActivitySession, AppView, Coordinate } from './types'
-
-function generateSessionCode() {
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const numbers = '23456789'
-  const pool = letters + numbers
-
-  return Array.from({ length: 6 }, () => pool[Math.floor(Math.random() * pool.length)]).join('')
-}
+// 地圖與 3D 函式庫較大，進到該頁面才下載
+const CommandPage = lazy(() => import('./pages/CommandPage.tsx'))
+const AgentPage = lazy(() => import('./pages/AgentPage.tsx'))
 
 function App() {
-    const [view, setView] = useState<AppView>('home')
-    const [target, setTarget] = useState<Coordinate | null>(null)
-    const [session, setSession] = useState<ActivitySession | null>(null)
-
-    function createSession() {
-        setSession({
-            code: generateSessionCode(),
-        })
-    }
-
-    function joinSession(code: string) {
-        setSession({
-            code: code.trim().toUpperCase(),
-        })
-    }
-
-    if (view === 'commander') {
-        return (
-            <CommanderView
-                session={session}
-                target={target}
-                onCreateSession={createSession}
-                onTargetChange={setTarget}
-                onBack={() => setView('home')}
-            />
-        )
-    }
-
-    if (view === 'agent') {
-        return (
-            <AgentView
-                session={session}
-                target={target}
-                onJoinSession={joinSession}
-                onBack={() => setView('home')}
-            />
-        )
-    }
-
-    return <HomeView onSelectView={setView} />
+  return (
+    <BrowserRouter>
+      <Suspense fallback={<p className="page">載入中…</p>}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/join/:code?" element={<JoinPage />} />
+          <Route path="/command/:code?" element={<CommandPage />} />
+          <Route path="/agent/:code" element={<AgentPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
+  )
 }
 
 export default App
