@@ -1,6 +1,6 @@
 # CopilotMemory
 
-field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速進入狀況。最後更新：2026-12-27。
+field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速進入狀況。最後更新：2026-12-28。
 
 功能說明、本機開發與部署步驟以 [README.md](README.md) 為準；本檔記錄「做過什麼、為什麼這樣決定、還缺什麼」。
 
@@ -9,7 +9,7 @@ field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速�
 - 第一版已實作、推送到 `main`（commit `3361b4e`），並部署到 <https://field-game.field-game.workers.dev>。
 - 部署後只確認過首頁、`/command` 與查詢不存在房間的 API 有正確回應，**尚未在正式站跑完整遊戲流程，也尚未做實機戶外測試**。
 - 舊的 GitHub Pages（<https://weslia.github.io/field-game/>）仍是舊原型。要改成轉址，需在 GitHub 新增 repository variable `APP_URL`。
-- 草稿 PR #1（調查部署授權失敗）沒有任何檔案變更，仍開著。
+- 草稿 PR #1（調查部署授權失敗）沒有任何檔案變更，已關閉。
 - **推送到 `main` 會自動部署正式站**；部署會中斷 WebSocket（客戶端會自動重連），活動進行中避免推送。
 
 ## 需求摘要
@@ -76,7 +76,7 @@ field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速�
 
 ## 工具鏈注意事項
 
-- 需要 Node **22.19 以上**（wrangler 的要求）。撰寫本檔時開發機是 22.14，需升級。
+- 需要 Node **22.19 以上**（wrangler 的要求）。目前開發機以 `winget install OpenJS.NodeJS.22` 安裝 22.24（npm 10.9），與 CI 同為 Node 22。
 - `@cloudflare/vite-plugin` 固定在 **1.x**：2.x 不讀 `wrangler.jsonc`，建置會失敗。
 - `react-router` 固定在 **7.x**：8.x 要求 Node 22.22 以上。
 - Workers 測試用 `@cloudflare/vitest-plugin`（舊名 `vitest-pool-workers` 已停止更新）。
@@ -88,6 +88,7 @@ field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速�
 - 乾淨安裝、建置、lint、20 項測試、`wrangler deploy --dry-run` 通過，當時 `npm audit` 為 0 漏洞。
 - 本機正式版建置的瀏覽器端對端流程通過（定位為模擬值）：畫範圍、放任務、開房、加入、指派、越界、抵達、重新整理後身分保留、結束活動。該測試腳本沒有放進 repo。
 - `npm run simulate` 100 位模擬特工全部抵達。
+- 2026-12-28 在新開發機重跑：`npm ci`（0 漏洞）、build、lint、20 項測試、本機 dev 與 100 人模擬皆通過。
 - 第三方圖磚伺服器偶爾對 emoji 字型回 404，與本專案無關。
 
 ## 待辦與已知限制
@@ -97,7 +98,6 @@ field-game 的工作紀錄與重要決定，供之後接手的人或 AI 快速�
 - [ ] iPhone / Android 戶外實測：電子羅盤、GPS 飄移、耗電、螢幕常亮。
 - [ ] 依實測調整上方數值。
 - [ ] 設定 `APP_URL` 讓舊網址轉址。
-- [ ] 處理草稿 PR #1。
 - [ ] 依序闖關、特工自由選擇任務。
 - [ ] 分隊。
 - [ ] 開房 API 加上頻率限制。
