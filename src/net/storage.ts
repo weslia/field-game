@@ -1,12 +1,17 @@
-import type { ActivityConfig } from '../../shared/protocol.ts'
-import { parseConfig } from '../../shared/protocol.ts'
+import { isJoinCode, isTeamId } from '../../shared/protocol.ts'
 
 // 所有資料都只存在使用者自己的裝置上
 
-export type AgentIdentity = { nickname: string; token?: string }
+/** 還沒連上時只有加入碼；第一次連上後改用 token 重新連線 */
+export type AgentIdentity = {
+  nickname: string
+  teamName: string
+  joinCode?: string
+  token?: string
+}
 
-const DRAFT_KEY = 'fg:draft'
-const LAST_ROOM_KEY = 'fg:lastRoom'
+const TEAM_KEY = 'fg:team'
+const AGENT_KEY = 'fg:agent'
 const LAST_NICKNAME_KEY = 'fg:nickname'
 
 function read(key: string) {
@@ -26,53 +31,42 @@ function write(key: string, value: string | null) {
   }
 }
 
-function readJson(key: string): unknown {
+export function loadTeamId() {
+  const teamId = read(TEAM_KEY)
+  return isTeamId(teamId) ? teamId : null
+}
+
+export function saveTeamId(teamId: string) {
+  write(TEAM_KEY, teamId)
+}
+
+export function forgetTeamId() {
+  write(TEAM_KEY, null)
+}
+
+export function loadAgentIdentity(): AgentIdentity | null {
   try {
-    return JSON.parse(read(key) ?? 'null')
+    const value = JSON.parse(read(AGENT_KEY) ?? 'null') as Partial<AgentIdentity> | null
+    if (!value || typeof value.nickname !== 'string' || typeof value.teamName !== 'string') {
+      return null
+    }
+    const token = typeof value.token === 'string' ? value.token : undefined
+    const joinCode = isJoinCode(value.joinCode) ? value.joinCode : undefined
+    return token || joinCode
+      ? { nickname: value.nickname, teamName: value.teamName, token, joinCode }
+      : null
   } catch {
     return null
   }
 }
 
-export function loadDraft(): ActivityConfig {
-  return parseConfig(readJson(DRAFT_KEY)) ?? { area: [], missions: [] }
-}
-
-export function saveDraft(config: ActivityConfig) {
-  write(DRAFT_KEY, JSON.stringify(config))
-}
-
-export function loadCommanderKey(code: string) {
-  return read(`fg:room:${code}`)
-}
-
-export function saveCommanderKey(code: string, key: string) {
-  write(`fg:room:${code}`, key)
-  write(LAST_ROOM_KEY, code)
-}
-
-export function loadLastRoom() {
-  const code = read(LAST_ROOM_KEY)
-  return code && loadCommanderKey(code) ? code : null
-}
-
-export function forgetRoom(code: string) {
-  write(`fg:room:${code}`, null)
-  if (read(LAST_ROOM_KEY) === code) write(LAST_ROOM_KEY, null)
-}
-
-export function loadAgentIdentity(code: string): AgentIdentity | null {
-  const value = readJson(`fg:agent:${code}`) as AgentIdentity | null
-  return value && typeof value.nickname === 'string' ? value : null
-}
-
-export function saveAgentIdentity(code: string, identity: AgentIdentity) {
-  write(`fg:agent:${code}`, JSON.stringify(identity))
+export function saveAgentIdentity(identity: AgentIdentity) {
+  write(AGENT_KEY, JSON.stringify(identity))
   write(LAST_NICKNAME_KEY, identity.nickname)
 }
 
-export function forgetAgentIdentity(code: string) {
-  write(`fg:agent:${code}`, null)
+export function forgetAgentIdentity() {
+  write(AGENT_KEY, null)
 }
 
 export function loadLastNickname() {

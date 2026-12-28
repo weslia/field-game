@@ -8,7 +8,12 @@ export default defineConfig({
         test: { name: 'shared', include: ['shared/**/*.test.ts', 'src/**/*.test.ts'] },
       },
       {
-        plugins: [cloudflareTest({ wrangler: { configPath: './wrangler.jsonc' } })],
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './wrangler.jsonc' },
+            miniflare: { bindings: { ADMIN_KEY: 'test-admin-key' } },
+          }),
+        ],
         test: { name: 'worker', include: ['worker/**/*.test.ts'] },
       },
     ],

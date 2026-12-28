@@ -2,22 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { CLOSE_CODES, type ClientMessage, type ServerMessage } from '../../shared/protocol.ts'
 
-export type RoomStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
+export type GameStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
 const PING_INTERVAL_MS = 15000
 const PONG_TIMEOUT_MS = 8000
 const TERMINAL_CODES: number[] = Object.values(CLOSE_CODES)
 
 type Options = {
-  code: string
   enabled: boolean
   /** 每次（重新）連線時呼叫，取得身分訊息 */
   hello: () => ClientMessage
   onMessage: (message: ServerMessage) => void
 }
 
-export function useRoom({ code, enabled, hello, onMessage }: Options) {
-  const [status, setStatus] = useState<RoomStatus>('connecting')
+export function useGame({ enabled, hello, onMessage }: Options) {
+  const [status, setStatus] = useState<GameStatus>('connecting')
   const [closeCode, setCloseCode] = useState<number | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const helloRef = useRef(hello)
@@ -40,7 +39,7 @@ export function useRoom({ code, enabled, hello, onMessage }: Options) {
     function connect() {
       window.clearTimeout(retryTimer)
       const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-      const socket = new WebSocket(`${protocol}://${location.host}/api/rooms/${code}/ws`)
+      const socket = new WebSocket(`${protocol}://${location.host}/api/game/ws`)
       socketRef.current = socket
 
       socket.onopen = () => {
@@ -102,7 +101,7 @@ export function useRoom({ code, enabled, hello, onMessage }: Options) {
       window.clearTimeout(retryTimer)
       if (socketRef.current) drop(socketRef.current, 1000)
     }
-  }, [code, enabled])
+  }, [enabled])
 
   const send = useCallback((message: ClientMessage) => {
     if (socketRef.current?.readyState !== WebSocket.OPEN) return false

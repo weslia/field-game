@@ -1,253 +1,320 @@
 import { ArrowLeft } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
 
-import type { Coordinate } from '../../shared/geo.ts'
+import type { Coordinate, Zone } from '../../shared/geo.ts'
 import {
   CLOSE_CODES,
   DEFAULT_ARRIVAL_RADIUS,
-  MAX_AREA_POINTS,
-  MAX_MISSIONS,
-  normalizeRoomCode,
-  parseConfig,
-  type ActivityConfig,
-  type AgentSnapshot,
+  isTeamId,
+  MAX_TEAM_NAME_LENGTH,
+  normalizeTeamId,
+  normalizeTeamName,
+  TEAM_ID_LENGTH,
   type Arrival,
-  type CommanderState,
+  type ClientMessage,
+  type Mission,
   type ServerMessage,
+  type TeamSummary,
 } from '../../shared/protocol.ts'
 import AgentPanel from '../commander/AgentPanel.tsx'
-import MapView from '../commander/MapView.tsx'
+import MapView, { type MapMission } from '../commander/MapView.tsx'
 import MissionPanel from '../commander/MissionPanel.tsx'
-import RoomPanel from '../commander/RoomPanel.tsx'
-import {
-  forgetRoom,
-  loadCommanderKey,
-  loadDraft,
-  saveCommanderKey,
-  saveDraft,
-} from '../net/storage.ts'
-import { useRoom } from '../net/useRoom.ts'
+import TeamPanel from '../commander/TeamPanel.tsx'
+import { forgetTeamId, loadTeamId, saveTeamId } from '../net/storage.ts'
+import { useGame } from '../net/useGame.ts'
+import { useLiveAgents } from '../net/useLiveAgents.ts'
 import { playSound, unlockAudio } from '../ui/sound.ts'
 import { useToasts } from '../ui/useToasts.ts'
 
-type Tab = 'missions' | 'area' | 'agents' | 'room'
+type Tab = 'agents' | 'missions' | 'team'
 
 type Live = {
-  globalMissionId: string | null
-  agents: Record<string, AgentSnapshot>
+  area: Coordinate[]
+  missions: Mission[]
+  team: TeamSummary | null
   arrivals: Arrival[]
 }
 
-const EMPTY_LIVE: Live = { globalMissionId: null, agents: {}, arrivals: [] }
-const AGENT_FLUSH_MS = 500
+const EMPTY_LIVE: Live = { area: [], missions: [], team: null, arrivals: [] }
 
 function CommandPage() {
-  const params = useParams()
-  const code = params.code ? normalizeRoomCode(params.code) : null
+  const [teamId, setTeamId] = useState(loadTeamId)
+  // 被其他裝置接手後，可以在這台裝置重新連線接回
+  const [session, setSession] = useState(0)
 
-  return <Command key={code ?? 'draft'} code={code} />
+  if (!teamId) {
+    return (
+      <TeamSetup
+        onReady={(id) => {
+          saveTeamId(id)
+          setTeamId(id)
+        }}
+      />
+    )
+  }
+
+  return (
+    <Command
+      key={`${teamId}:${session}`}
+      teamId={teamId}
+      onSignOut={() => {
+        forgetTeamId()
+        setTeamId(null)
+      }}
+      onRetry={() => setSession((value) => value + 1)}
+    />
+  )
 }
 
-function Command({ code }: { code: string | null }) {
-  const navigate = useNavigate()
-  const [key] = useState(() => (code ? loadCommanderKey(code) : null))
-  const [config, setConfig] = useState<ActivityConfig>(loadDraft)
+function TeamSetup({ onReady }: { onReady: (teamId: string) => void }) {
+  const [name, setName] = useState('')
+  const [teamId, setTeamId] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function create(event: React.FormEvent) {
+    event.preventDefault()
+    const teamName = normalizeTeamName(name)
+    if (!teamName) return setError('請輸入隊名。')
+
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch('/api/teams', {
+        method: 'POST',
+        body: JSON.stringify({ name: teamName }),
+      })
+      if (response.status === 503) return setError('隊伍數量已達上限，請聯絡主辦。')
+      if (!response.ok) throw new Error()
+      onReady(((await response.json()) as { teamId: string }).teamId)
+    } catch {
+      setError('建立失敗，請確認網路後再試一次。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function resume(event: React.FormEvent) {
+    event.preventDefault()
+    const id = normalizeTeamId(teamId)
+    if (!isTeamId(id)) return setError(`隊伍編號是 ${TEAM_ID_LENGTH} 碼英數字。`)
+    onReady(id)
+  }
+
+  return (
+    <main className="page stack">
+      <Link className="button icon" to="/" aria-label="回到首頁">
+        <ArrowLeft size={20} />
+      </Link>
+
+      <form className="card stack" onSubmit={create}>
+        <h1>建立隊伍</h1>
+        <label className="stack">
+          隊名（特工與主辦看得到）
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={MAX_TEAM_NAME_LENGTH}
+            autoComplete="off"
+          />
+        </label>
+        <button className="button primary" type="submit" disabled={busy}>
+          {busy ? '建立中…' : '建立並取得隊伍編號'}
+        </button>
+      </form>
+
+      <form className="card stack" onSubmit={resume}>
+        <h2>接手既有隊伍</h2>
+        <p className="muted">換裝置或清除瀏覽器資料後，輸入隊伍編號繼續指揮。</p>
+        <input
+          className="room-code"
+          value={teamId}
+          aria-label="隊伍編號"
+          onChange={(event) => setTeamId(normalizeTeamId(event.target.value))}
+          maxLength={TEAM_ID_LENGTH}
+          autoCapitalize="characters"
+          autoComplete="off"
+        />
+        <button className="button" type="submit">
+          接手
+        </button>
+      </form>
+
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </main>
+  )
+}
+
+type CommandProps = {
+  teamId: string
+  onSignOut: () => void
+  onRetry: () => void
+}
+
+function Command({ teamId, onSignOut, onRetry }: CommandProps) {
   const [live, setLive] = useState<Live>(EMPTY_LIVE)
-  const [tab, setTab] = useState<Tab>(code ? 'room' : 'missions')
-  const [editingArea, setEditingArea] = useState(false)
+  const { agents, serverNow, replaceAll, update, remove } = useLiveAgents()
+  const [tab, setTab] = useState<Tab>('agents')
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [wholeTeam, setWholeTeam] = useState(false)
+  const [boxMode, setBoxMode] = useState(false)
   const [placing, setPlacing] = useState(false)
-  const [creating, setCreating] = useState(false)
   const [focus, setFocus] = useState<Coordinate | null>(null)
   const [celebrating, setCelebrating] = useState<string[]>([])
-  const [clock, setClock] = useState(() => Date.now())
-  const [serverOffset, setServerOffset] = useState(0)
   const { toasts, push } = useToasts()
-  // 上百位特工頻繁回報，先暫存再批次更新畫面
-  const pendingRef = useRef(new Map<string, AgentSnapshot>())
-  const zonesRef = useRef(new Map<string, AgentSnapshot['zone']>())
-  const namesRef = useRef({ agents: new Map<string, string>(), missions: config.missions })
+  const zonesRef = useRef(new Map<string, Zone>())
+  const namesRef = useRef({ agents: new Map<string, string>(), missions: [] as Mission[] })
 
   useEffect(() => {
-    namesRef.current.missions = config.missions
-  }, [config.missions])
+    namesRef.current.missions = live.missions
+  }, [live.missions])
 
-  const applyState = useCallback((state: CommanderState, serverTime: number) => {
-    const next = { area: state.area, missions: state.missions }
-    setServerOffset(serverTime - Date.now())
-    setConfig(next)
-    saveDraft(next)
-    pendingRef.current.clear()
-    state.agents.forEach((agent) => {
-      namesRef.current.agents.set(agent.id, agent.nickname)
-      zonesRef.current.set(agent.id, agent.zone)
-    })
-    setLive({
-      globalMissionId: state.globalMissionId,
-      agents: Object.fromEntries(state.agents.map((agent) => [agent.id, agent])),
-      arrivals: state.arrivals,
-    })
-  }, [])
-
-  const hello = useCallback(
-    () => ({ type: 'hello', role: 'commander', key: key ?? '' }) as const,
-    [key],
-  )
+  const hello = useCallback(() => ({ type: 'hello', role: 'commander', teamId }) as const, [teamId])
 
   const onMessage = useCallback(
     (message: ServerMessage) => {
+      const names = namesRef.current
       switch (message.type) {
         case 'welcomeCommander':
-        case 'state':
-          applyState(message.state, message.serverTime)
+        case 'commanderState': {
+          const { agents: list, ...rest } = message.state
+          list.forEach((agent) => {
+            names.agents.set(agent.id, agent.nickname)
+            zonesRef.current.set(agent.id, agent.zone)
+          })
+          setLive(rest)
+          replaceAll(list, message.serverTime)
           break
+        }
         case 'agent': {
           const { agent } = message
-          setServerOffset(message.serverTime - Date.now())
-          namesRef.current.agents.set(agent.id, agent.nickname)
+          names.agents.set(agent.id, agent.nickname)
           if (agent.zone === 'outside' && zonesRef.current.get(agent.id) !== 'outside') {
             push(`⚠️ ${agent.nickname} 超出活動範圍`, 'bad')
             playSound('warning')
           }
           zonesRef.current.set(agent.id, agent.zone)
-          pendingRef.current.set(agent.id, agent)
+          update(agent, message.serverTime)
           break
         }
         case 'agentRemoved':
-          pendingRef.current.delete(message.agentId)
-          setLive((current) => {
-            const agents = { ...current.agents }
-            delete agents[message.agentId]
-            return { ...current, agents }
+          remove(message.agentId)
+          setSelected((current) => {
+            const next = new Set(current)
+            next.delete(message.agentId)
+            return next
           })
           break
         case 'arrival': {
           const { arrival } = message
-          const agent = namesRef.current.agents.get(arrival.agentId) ?? '特工'
-          const mission = namesRef.current.missions.find((item) => item.id === arrival.missionId)
+          const agent = names.agents.get(arrival.agentId) ?? '特工'
+          const mission = names.missions.find((item) => item.id === arrival.missionId)
           setLive((current) => ({ ...current, arrivals: [...current.arrivals, arrival] }))
-          push(`🎉 ${agent} 抵達「${mission?.name ?? '任務地點'}」`)
+          push(`🎉 ${agent} 抵達任務「${mission?.name ?? '任務地點'}」`)
           playSound('arrive')
           setCelebrating((ids) => [...ids, arrival.missionId])
           window.setTimeout(() => setCelebrating((ids) => ids.slice(1)), 5000)
           break
         }
+        case 'waypointReached':
+          push(`📍 ${names.agents.get(message.agentId) ?? '特工'} 抵達前往點`)
+          playSound('notice')
+          break
       }
     },
-    [applyState, push],
+    [push, replaceAll, update, remove],
   )
 
-  const enabled = code !== null && key !== null
-  const { status, closeCode, send } = useRoom({ code: code ?? '', enabled, hello, onMessage })
-  const disabled = code !== null && status !== 'open'
+  const { status, closeCode, send } = useGame({ enabled: true, hello, onMessage })
+  const disabled = status !== 'open'
+  const { team } = live
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (pendingRef.current.size === 0) return
-      const updates = Object.fromEntries(pendingRef.current)
-      pendingRef.current.clear()
-      setLive((current) => ({ ...current, agents: { ...current.agents, ...updates } }))
-    }, AGENT_FLUSH_MS)
-    return () => window.clearInterval(timer)
-  }, [])
+    if (closeCode === CLOSE_CODES.unauthorized || closeCode === CLOSE_CODES.ended) forgetTeamId()
+  }, [closeCode])
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
+  const mapMissions = useMemo<MapMission[]>(
+    () =>
+      live.missions.map((mission) => ({
+        ...mission,
+        editable:
+          team !== null &&
+          (mission.ownerTeamId === team.id
+            ? team.permissions.createMissions
+            : team.permissions.editShared),
+      })),
+    [live.missions, team],
+  )
+  const activeMissionIds = useMemo(
+    () => [...new Set(agents.map((agent) => agent.missionId).filter((id) => id !== null))],
+    [agents],
+  )
+  const selectedIds = useMemo(
+    () => (wholeTeam ? new Set(agents.map((agent) => agent.id)) : selected),
+    [wholeTeam, agents, selected],
+  )
 
-  useEffect(() => {
-    if (code && (closeCode === CLOSE_CODES.ended || closeCode === CLOSE_CODES.notFound)) {
-      forgetRoom(code)
+  function assign(patch: Pick<Extract<ClientMessage, { type: 'assign' }>, 'missionId' | 'waypoint'>) {
+    if (!wholeTeam && selected.size === 0) {
+      push('請先選取特工（Alt＋拖曳框選，或在「特工」分頁勾選）', 'bad')
+      return false
     }
-  }, [closeCode, code])
-
-  function updateConfig(next: ActivityConfig) {
-    setConfig(next)
-    saveDraft(next)
-    if (code) send({ type: 'setConfig', config: next })
+    return send({ type: 'assign', agentIds: wholeTeam ? 'all' : [...selected], ...patch })
   }
 
-  function changeArea(area: Coordinate[]) {
-    if (area.length > MAX_AREA_POINTS) {
-      return push(`範圍最多 ${MAX_AREA_POINTS} 個頂點`, 'bad')
+  function setWaypoint(position: Coordinate) {
+    if (assign({ waypoint: position })) {
+      push(wholeTeam ? '已設定全隊的前往點' : `已設定 ${selected.size} 位特工的前往點`)
     }
-    updateConfig({ ...config, area })
+  }
+
+  function toggle(agentId: string) {
+    const base = wholeTeam ? new Set(agents.map((agent) => agent.id)) : new Set(selected)
+    if (base.has(agentId)) base.delete(agentId)
+    else base.add(agentId)
+    setWholeTeam(false)
+    setSelected(base)
   }
 
   function placeMission(position: Coordinate) {
     setPlacing(false)
-    if (config.missions.length >= MAX_MISSIONS) return push('任務數量已達上限', 'bad')
+    const count = live.missions.filter((mission) => mission.ownerTeamId === teamId).length
+    send({
+      type: 'upsertMission',
+      mission: {
+        id: crypto.randomUUID(),
+        name: `本隊任務 ${count + 1}`,
+        position,
+        radius: DEFAULT_ARRIVAL_RADIUS,
+      },
+    })
+  }
 
-    const mission = {
-      id: crypto.randomUUID(),
-      name: `任務 ${config.missions.length + 1}`,
-      position,
-      radius: DEFAULT_ARRIVAL_RADIUS,
+  if (closeCode !== null) {
+    const screens: Record<number, { title: string; retry: boolean }> = {
+      [CLOSE_CODES.unauthorized]: { title: '找不到這個隊伍編號，隊伍可能已被刪除。', retry: false },
+      [CLOSE_CODES.ended]: { title: '隊伍已解散，或主辦已結束活動。', retry: false },
+      [CLOSE_CODES.replaced]: { title: '隊伍已在另一台裝置接手指揮。', retry: true },
     }
-    updateConfig({ ...config, missions: [...config.missions, mission] })
-    setTab('missions')
-  }
-
-  async function createRoom() {
-    setCreating(true)
-    try {
-      const response = await fetch('/api/rooms', { method: 'POST', body: JSON.stringify(config) })
-      if (!response.ok) throw new Error()
-      const room = (await response.json()) as { code: string; key: string }
-      saveCommanderKey(room.code, room.key)
-      navigate(`/command/${room.code}`)
-    } catch {
-      push('開房失敗，請確認網路後再試一次', 'bad')
-      setCreating(false)
-    }
-  }
-
-  function exportConfig() {
-    const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = 'field-game-activity.json'
-    link.click()
-    URL.revokeObjectURL(link.href)
-  }
-
-  async function importConfig(file: File) {
-    let imported: ActivityConfig | null = null
-    try {
-      imported = parseConfig(JSON.parse(await file.text()))
-    } catch {
-      // 不是 JSON
-    }
-    if (!imported) return push('這不是有效的活動檔', 'bad')
-
-    setEditingArea(false)
-    updateConfig(imported)
-    push('已匯入活動內容')
-  }
-
-  function selectTab(next: Tab) {
-    setTab(next)
-    setPlacing(false)
-    if (next !== 'area') setEditingArea(false)
-  }
-
-  if (code && (!key || closeCode !== null)) {
-    const reason =
-      closeCode === CLOSE_CODES.ended
-        ? '活動已結束，房間資料已刪除。'
-        : closeCode === CLOSE_CODES.notFound
-          ? '房間不存在或已過期。'
-          : '這台裝置沒有這個房間的指揮官權限。'
+    const screen = screens[closeCode] ?? { title: '連線已中斷。', retry: true }
 
     return (
       <main className="page stack">
         <div className="card stack">
-          <h1>{reason}</h1>
-          <p className="muted">任務與範圍仍保存在開房的裝置上，可以直接開新房間。</p>
-          <Link className="button primary" to="/command">
-            規劃新活動
-          </Link>
+          <h1>{screen.title}</h1>
+          {screen.retry && (
+            <button className="button primary" type="button" onClick={onRetry}>
+              在這台裝置重新接手
+            </button>
+          )}
+          <button className="button" type="button" onClick={onSignOut}>
+            {screen.retry ? '在這台裝置登出' : '建立或接手其他隊伍'}
+          </button>
           <Link className="button" to="/">
             回到首頁
           </Link>
@@ -256,45 +323,44 @@ function Command({ code }: { code: string | null }) {
     )
   }
 
-  const serverNow = clock + serverOffset
-  const agents = Object.values(live.agents)
   const tabs: [Tab, string][] = [
-    ['missions', '任務'],
-    ['area', '範圍'],
-    ...(code ? [['agents', `特工 ${agents.length}`] as [Tab, string]] : []),
-    ['room', code ? '房間' : '開房'],
+    ['agents', `特工 ${agents.length}`],
+    ['missions', `任務 ${live.missions.length}`],
+    ['team', '隊伍'],
   ]
 
   return (
     <main className="command" onPointerDown={unlockAudio}>
       <section className="map-area">
         <MapView
-          area={config.area}
-          missions={config.missions}
-          currentId={live.globalMissionId}
+          area={live.area}
+          missions={mapMissions}
+          activeMissionIds={activeMissionIds}
           celebrating={celebrating}
           agents={agents}
           serverNow={serverNow}
-          editingArea={editingArea}
+          editingArea={false}
           placing={placing}
           focus={focus}
-          onAreaChange={changeArea}
+          selection={{
+            selectedIds,
+            boxMode,
+            onSelect: (ids, additive) => {
+              const base = additive ? [...selectedIds] : []
+              setWholeTeam(false)
+              setSelected(new Set([...base, ...ids]))
+            },
+            onToggle: toggle,
+            onWaypoint: setWaypoint,
+          }}
           onPlace={placeMission}
-          onMoveMission={(id, position) =>
-            updateConfig({
-              ...config,
-              missions: config.missions.map((item) =>
-                item.id === id ? { ...item, position } : item,
-              ),
-            })
-          }
+          onMoveMission={(id, position) => {
+            const mission = live.missions.find((item) => item.id === id)
+            if (mission) send({ type: 'upsertMission', mission: { ...mission, position } })
+          }}
         />
         {placing && <p className="map-hint">點一下地圖放置任務</p>}
-        {editingArea && (
-          <p className="map-hint">
-            {config.area.length ? '拖曳頂點調整範圍' : '依序點出邊界，點回起點完成'}
-          </p>
-        )}
+        {boxMode && <p className="map-hint">框選模式：拖曳選取特工，再按一次「框選模式」恢復移動地圖</p>}
       </section>
 
       <aside className="panel">
@@ -302,12 +368,10 @@ function Command({ code }: { code: string | null }) {
           <Link className="button small icon" to="/" aria-label="回到首頁">
             <ArrowLeft size={18} />
           </Link>
-          <h2 className="grow">指揮台</h2>
-          {code && (
-            <span className={`chip ${status === 'open' ? 'good' : 'warn'}`}>
-              {status === 'open' ? `房號 ${code}` : '連線中…'}
-            </span>
-          )}
+          <h2 className="grow">{team?.name ?? '指揮台'}</h2>
+          <span className={`chip ${status === 'open' ? 'good' : 'warn'}`}>
+            {status === 'open' ? '已連線' : '連線中…'}
+          </span>
         </header>
 
         <nav className="panel-tabs">
@@ -317,7 +381,10 @@ function Command({ code }: { code: string | null }) {
               type="button"
               className={tab === id ? 'button small active' : 'button small'}
               aria-pressed={tab === id}
-              onClick={() => selectTab(id)}
+              onClick={() => {
+                setTab(id)
+                setPlacing(false)
+              }}
             >
               {label}
             </button>
@@ -325,87 +392,94 @@ function Command({ code }: { code: string | null }) {
         </nav>
 
         <div className="panel-body">
-          {tab === 'missions' && (
-            <MissionPanel
-              missions={config.missions}
-              currentId={live.globalMissionId}
-              live={code !== null}
-              disabled={disabled}
-              placing={placing}
-              onTogglePlacing={() => setPlacing((value) => !value)}
-              onUpdate={(mission) =>
-                updateConfig({
-                  ...config,
-                  missions: config.missions.map((item) =>
-                    item.id === mission.id ? mission : item,
-                  ),
-                })
-              }
-              onRemove={(id) =>
-                updateConfig({
-                  ...config,
-                  missions: config.missions.filter((item) => item.id !== id),
-                })
-              }
-              onAssignAll={(missionId) => send({ type: 'setGlobalMission', missionId })}
-            />
-          )}
-
-          {tab === 'area' && (
-            <div className="stack">
-              <button
-                className={editingArea ? 'button active' : 'button primary'}
-                type="button"
-                disabled={disabled}
-                onClick={() => setEditingArea((value) => !value)}
-              >
-                {editingArea ? '完成編輯' : config.area.length ? '編輯範圍' : '畫活動範圍'}
-              </button>
-              <button
-                className="button"
-                type="button"
-                disabled={disabled || config.area.length === 0}
-                onClick={() => {
-                  if (!window.confirm('清除活動範圍？')) return
-                  setEditingArea(false)
-                  updateConfig({ ...config, area: [] })
-                }}
-              >
-                清除範圍
-              </button>
-              <p className="muted">
-                特工接近邊界會收到提醒；超出範圍時，指南針會優先引導返回。
-              </p>
-            </div>
-          )}
-
           {tab === 'agents' && (
             <AgentPanel
               agents={agents}
-              missions={config.missions}
+              missions={live.missions}
               arrivals={live.arrivals}
-              globalMissionId={live.globalMissionId}
+              selectedIds={selected}
+              wholeTeam={wholeTeam}
+              boxMode={boxMode}
               serverNow={serverNow}
               disabled={disabled}
-              onAssign={(agentId, missionId) => send({ type: 'assign', agentId, missionId })}
+              onToggle={toggle}
+              onSelectTeam={() => {
+                setWholeTeam(true)
+                setSelected(new Set())
+              }}
+              onClearSelection={() => {
+                setWholeTeam(false)
+                setSelected(new Set())
+              }}
+              onToggleBoxMode={() => setBoxMode((value) => !value)}
+              onAssignMission={(missionId) => assign({ missionId })}
+              onClearWaypoint={() => assign({ waypoint: null })}
               onKick={(agentId) => send({ type: 'kick', agentId })}
               onLocate={setFocus}
             />
           )}
 
-          {tab === 'room' && (
-            <RoomPanel
-              code={code}
+          {tab === 'missions' && (
+            <MissionPanel
+              missions={mapMissions}
+              canCreate={team?.permissions.createMissions ?? false}
               disabled={disabled}
-              creating={creating}
-              onCreate={createRoom}
-              onEnd={() => {
-                if (window.confirm('結束活動？所有特工會離線，房間資料立即刪除。')) {
-                  send({ type: 'endRoom' })
+              placing={placing}
+              emptyText="主辦還沒有分配任務給本隊。"
+              onTogglePlacing={() => setPlacing((value) => !value)}
+              onUpdate={(mission) => send({ type: 'upsertMission', mission })}
+              onRemove={(missionId) => send({ type: 'deleteMission', missionId })}
+              renderExtra={(mission) => {
+                const done = live.arrivals.filter((item) => item.missionId === mission.id).length
+                return (
+                  <>
+                    <div className="row wrap">
+                      <span className="chip">{mission.ownerTeamId ? '本隊任務' : '主辦任務'}</span>
+                      <span className="chip">
+                        已抵達 {done}/{agents.length} 位
+                      </span>
+                    </div>
+                    <div className="row">
+                      <button
+                        className="button small grow"
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => assign({ missionId: mission.id })}
+                      >
+                        指派給已選
+                      </button>
+                      <button
+                        className="button small grow"
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setWaypoint({ ...mission.position })}
+                      >
+                        前往點設在此
+                      </button>
+                    </div>
+                  </>
+                )
+              }}
+            >
+              <p className="muted">
+                特工只看得到被指派的任務名稱；指南針指向你設定的前往點。
+                {team?.permissions.createMissions ? '' : '建立任務需要主辦開放權限。'}
+              </p>
+            </MissionPanel>
+          )}
+
+          {tab === 'team' && team && (
+            <TeamPanel
+              team={team}
+              serverNow={serverNow}
+              disabled={disabled}
+              onNewJoinCode={() => send({ type: 'newJoinCode' })}
+              onSignOut={onSignOut}
+              onDisband={() => {
+                if (window.confirm('解散隊伍？所有隊員會離線，本隊資料立即刪除。')) {
+                  send({ type: 'disbandTeam' })
                 }
               }}
-              onExport={exportConfig}
-              onImport={importConfig}
             />
           )}
         </div>

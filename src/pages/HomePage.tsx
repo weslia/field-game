@@ -1,10 +1,12 @@
 import { Compass, Map } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 
-import { loadLastRoom } from '../net/storage.ts'
+import { loadAgentIdentity, loadTeamId } from '../net/storage.ts'
 
 function HomePage() {
-  const lastRoom = loadLastRoom()
+  const [hasTeam] = useState(() => loadTeamId() !== null)
+  const [agent] = useState(loadAgentIdentity)
 
   return (
     <main className="home">
@@ -19,23 +21,28 @@ function HomePage() {
         <Link className="card role-card" to="/command">
           <Map size={44} />
           <h2>指揮官</h2>
-          <p>劃定範圍、設置任務，掌握特工動向。</p>
+          <p>建立隊伍、引導特工前往任務地點。</p>
         </Link>
         <Link className="card role-card" to="/join">
           <Compass size={44} />
           <h2>特工</h2>
-          <p>輸入房號，跟著指南針出發。</p>
+          <p>輸入加入碼，跟著指南針出發。</p>
         </Link>
       </nav>
 
-      {lastRoom && (
-        <Link className="button primary" to={`/command/${lastRoom}`}>
-          回到指揮中的房間 {lastRoom}
+      {hasTeam && (
+        <Link className="button primary" to="/command">
+          回到我的隊伍指揮台
+        </Link>
+      )}
+      {agent?.token && (
+        <Link className="button primary" to="/agent">
+          回到「{agent.teamName}」的任務
         </Link>
       )}
 
       <p className="muted">
-        不需註冊。活動中只使用暱稱與定位，房間結束或閒置 24 小時後即刪除。
+        不需註冊。活動中只使用暱稱與定位，活動結束或閒置 24 小時後即刪除。
       </p>
     </main>
   )

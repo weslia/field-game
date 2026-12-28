@@ -7,18 +7,19 @@ import {
   type Coordinate,
   type Zone,
 } from '../../shared/geo.ts'
-import type { AgentRoomView } from '../../shared/protocol.ts'
+import type { AgentView } from '../../shared/protocol.ts'
 
-export type GuidanceMode = 'locating' | 'return' | 'arrived' | 'standby' | 'mission'
+export type GuidanceMode = 'locating' | 'return' | 'arrived' | 'standby' | 'guiding'
 
 export type Guidance = {
   mode: GuidanceMode
   zone: Zone
   /** 指南針要指向的方位角；沒有目標時為 null */
   bearing: number | null
-  /** 接近程度 1-5；不在任務中為 0。刻意不提供距離數字 */
+  /** 接近程度 1-5；沒有前往點時為 0。刻意不提供距離數字 */
   level: number
-  missionId: string | null
+  /** 目前前往點的識別，換點時用來重設燈號與播放提示音 */
+  target: string | null
 }
 
 export type Fix = { position: Coordinate; accuracy: number }
@@ -28,36 +29,33 @@ export const INITIAL_GUIDANCE: Guidance = {
   zone: 'inside',
   bearing: null,
   level: 0,
-  missionId: null,
+  target: null,
 }
 
-export function getGuidance(
-  view: AgentRoomView | null,
-  fix: Fix | null,
-  previous: Guidance,
-): Guidance {
-  const missionId = view?.current?.id ?? null
-  if (!view || !fix) return { ...INITIAL_GUIDANCE, missionId }
+export function getGuidance(view: AgentView | null, fix: Fix | null, previous: Guidance): Guidance {
+  const waypoint = view?.waypoint ?? null
+  const target = waypoint ? `${waypoint.lng},${waypoint.lat}` : null
+  if (!view || !fix) return { ...INITIAL_GUIDANCE, target }
 
   const zone = getZone(fix.position, view.area, previous.zone, fix.accuracy)
-  const base = { zone, missionId, bearing: null, level: 0 }
+  const base = { zone, target, bearing: null, level: 0 }
 
-  // 安全優先：越界時不論任務狀態都先引導返回
+  // 安全優先：越界時不論前往點狀態都先引導返回
   if (zone === 'outside') {
     const bearing = getBearingDegrees(fix.position, getReturnPoint(fix.position, view.area))
     return { ...base, mode: 'return', bearing }
   }
-  if (!view.current) return { ...base, mode: 'standby' }
-  if (view.arrived) return { ...base, mode: 'arrived', level: 5 }
+  if (!waypoint) return { ...base, mode: 'standby' }
+  if (view.waypointReached) return { ...base, mode: 'arrived', level: 5 }
 
-  const sameMission = previous.mode === 'mission' && previous.missionId === missionId
+  const sameTarget = previous.mode === 'guiding' && previous.target === target
   return {
     ...base,
-    mode: 'mission',
-    bearing: getBearingDegrees(fix.position, view.current.position),
+    mode: 'guiding',
+    bearing: getBearingDegrees(fix.position, waypoint),
     level: getProximityLevel(
-      getDistanceMeters(fix.position, view.current.position),
-      sameMission ? previous.level : undefined,
+      getDistanceMeters(fix.position, waypoint),
+      sameTarget ? previous.level : undefined,
     ),
   }
 }

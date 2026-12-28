@@ -1,42 +1,39 @@
-import {
-  isRoomCode,
-  parseConfig,
-  ROOM_CODE_ALPHABET,
-  ROOM_CODE_LENGTH,
-} from '../shared/protocol.ts'
-import { randomToken } from './crypto.ts'
+import { isJoinCode, normalizeTeamName } from '../shared/protocol.ts'
+import { GAME_NAME, type Game } from './game.ts'
 
-export { Room } from './room.ts'
+export { Game } from './game.ts'
 
-const MAX_BODY_LENGTH = 64 * 1024
+const MAX_BODY_LENGTH = 1024
 
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url)
+    const game = env.GAME.getByName(GAME_NAME)
 
-    if (pathname === '/api/rooms' && request.method === 'POST') {
-      return createRoom(request, env)
+    if (pathname === '/api/teams' && request.method === 'POST') {
+      return createTeam(request, game)
     }
 
-    const match = pathname.match(/^\/api\/rooms\/([A-Z0-9]+)(\/ws)?$/)
-    if (match && request.method === 'GET' && isRoomCode(match[1])) {
-      const room = env.ROOM.getByName(match[1])
+    const join = pathname.match(/^\/api\/join\/(\w+)$/)
+    if (join && request.method === 'GET') {
+      const teamName = isJoinCode(join[1]) ? await game.findJoinCode(join[1]) : null
+      return teamName
+        ? Response.json({ teamName })
+        : new Response('Join code not found', { status: 404 })
+    }
 
-      if (!match[2]) {
-        const exists = await room.exists()
-        return Response.json({ exists }, { status: exists ? 200 : 404 })
-      }
+    if (pathname === '/api/game/ws' && request.method === 'GET') {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket', { status: 426 })
       }
-      return room.fetch(request)
+      return game.fetch(request)
     }
 
     return new Response('Not found', { status: 404 })
   },
 } satisfies ExportedHandler<Env>
 
-async function createRoom(request: Request, env: Env) {
+async function createTeam(request: Request, game: DurableObjectStub<Game>) {
   const text = await request.text()
   if (text.length > MAX_BODY_LENGTH) {
     return new Response('Payload too large', { status: 413 })
@@ -49,23 +46,14 @@ async function createRoom(request: Request, env: Env) {
     return new Response('Invalid JSON', { status: 400 })
   }
 
-  const config = parseConfig(body)
-  if (!config) {
-    return new Response('Invalid activity config', { status: 400 })
+  const raw = typeof body === 'object' && body !== null ? (body as { name?: unknown }).name : null
+  const name = typeof raw === 'string' ? normalizeTeamName(raw) : ''
+  if (!name) {
+    return new Response('Invalid team name', { status: 400 })
   }
 
-  const key = randomToken()
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const code = randomRoomCode()
-    if (await env.ROOM.getByName(code).create(key, config)) {
-      return Response.json({ code, key }, { status: 201 })
-    }
-  }
-
-  return new Response('No room code available', { status: 503 })
-}
-
-function randomRoomCode() {
-  const bytes = crypto.getRandomValues(new Uint8Array(ROOM_CODE_LENGTH))
-  return Array.from(bytes, (byte) => ROOM_CODE_ALPHABET[byte % ROOM_CODE_ALPHABET.length]).join('')
+  const teamId = await game.createTeam(name)
+  return teamId
+    ? Response.json({ teamId }, { status: 201 })
+    : new Response('Too many teams', { status: 503 })
 }

@@ -399,7 +399,97 @@ select {
   border: var(--line);
   border-radius: 50%;
   background: var(--paper);
+}
+
+.mission-pin.editable {
   cursor: grab;
+}
+
+.agent-marker[data-selectable='true'] span,
+.agent-marker[data-selectable='true'] i {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.agent-marker[data-selected='true'] span {
+  outline: 3px solid var(--coral);
+  outline-offset: 1px;
+}
+
+.agent-marker[data-selected='true'] i {
+  box-shadow: 0 0 0 4px var(--coral);
+}
+
+.waypoint-pin {
+  z-index: 2;
+  min-width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0 5px;
+  border: var(--line);
+  border-radius: 6px 6px 6px 0;
+  background: var(--coral);
+  color: #fff;
+  font-size: 13px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.waypoint-pin[data-reached='true'] {
+  background: var(--leaf);
+  color: var(--ink);
+}
+
+.select-box {
+  position: absolute;
+  z-index: 3;
+  border: 2px dashed var(--ink);
+  background: rgb(232 102 79 / 15%);
+  pointer-events: none;
+}
+
+/* 長按設定前往點時，不要跳出選取文字或圖片選單 */
+.map-canvas {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.team-dot {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+}
+
+.check {
+  width: 22px;
+  min-height: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  accent-color: var(--coral);
+}
+
+.card.compact {
+  padding: 12px;
+  gap: 8px;
+  box-shadow: none;
+}
+
+.row.center {
+  justify-content: center;
+}
+
+.progress {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 14px;
+}
+
+details summary {
+  cursor: pointer;
 }
 
 .toasts {

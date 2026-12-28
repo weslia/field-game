@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate, useParams } from 'react-router'
+import { Link, Navigate, useNavigate } from 'react-router'
 
 import { getDistanceMeters, type Coordinate } from '../../shared/geo.ts'
 import {
   CLOSE_CODES,
-  normalizeRoomCode,
-  type AgentRoomView,
+  type AgentView,
+  type ClientMessage,
   type ServerMessage,
 } from '../../shared/protocol.ts'
 import Compass from '../agent/Compass.tsx'
@@ -17,58 +17,79 @@ import {
   useWakeLock,
   type LocationFix,
 } from '../agent/useSensors.ts'
-import { forgetAgentIdentity, loadAgentIdentity, saveAgentIdentity } from '../net/storage.ts'
-import { useRoom } from '../net/useRoom.ts'
+import {
+  forgetAgentIdentity,
+  loadAgentIdentity,
+  saveAgentIdentity,
+  type AgentIdentity,
+} from '../net/storage.ts'
+import { useGame } from '../net/useGame.ts'
 import { playSound, unlockAudio } from '../ui/sound.ts'
 
+const NOTICE_MS = 8000
+
 const CLOSED_MESSAGES: Record<number, string> = {
-  [CLOSE_CODES.ended]: '活動已結束，感謝參與！',
-  [CLOSE_CODES.kicked]: '指揮官已將你移出房間。',
-  [CLOSE_CODES.notFound]: '房間不存在或已過期。',
+  [CLOSE_CODES.ended]: '隊伍已解散或活動已結束，感謝參與！',
+  [CLOSE_CODES.kicked]: '指揮官已將你移出隊伍。',
+  [CLOSE_CODES.notFound]: '找不到你的特工身分，請重新加入。',
+  [CLOSE_CODES.badJoinCode]: '加入碼已過期或無效，請向指揮官索取新的加入碼。',
   [CLOSE_CODES.replaced]: '你已在另一個分頁或裝置上開啟任務。',
-  [CLOSE_CODES.full]: '房間人數已滿。',
+  [CLOSE_CODES.full]: '活動人數已滿。',
 }
+// 這些情況下這台裝置的特工身分已失效
+const FORGET_CODES: number[] = [
+  CLOSE_CODES.ended,
+  CLOSE_CODES.kicked,
+  CLOSE_CODES.notFound,
+  CLOSE_CODES.badJoinCode,
+]
 
 function AgentPage() {
-  const code = normalizeRoomCode(useParams().code ?? '')
-  const [identity] = useState(() => loadAgentIdentity(code))
+  const [identity] = useState(loadAgentIdentity)
 
-  if (!identity) return <Navigate to={`/join/${code}`} replace />
+  if (!identity) return <Navigate to="/join" replace />
 
-  return <Mission code={code} nickname={identity.nickname} />
+  return <Mission identity={identity} />
 }
 
-function Mission({ code, nickname }: { code: string; nickname: string }) {
+function Mission({ identity }: { identity: AgentIdentity }) {
   const navigate = useNavigate()
   const [started, setStarted] = useState(false)
-  const [view, setView] = useState<AgentRoomView | null>(null)
+  const [view, setView] = useState<AgentView | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const { fix, error: locationError } = useLocation(started)
   const compassHeading = useCompassHeading(started)
   const wakeLockSupported = useWakeLock(started)
 
-  const hello = useCallback(() => {
-    const identity = loadAgentIdentity(code)
-    return { type: 'hello', role: 'agent', nickname, token: identity?.token } as const
-  }, [code, nickname])
+  const hello = useCallback((): ClientMessage => {
+    const current = loadAgentIdentity() ?? identity
+    return current.token
+      ? { type: 'hello', role: 'agent', token: current.token }
+      : { type: 'hello', role: 'agent', joinCode: current.joinCode ?? '', nickname: current.nickname }
+  }, [identity])
 
-  const onMessage = useCallback(
-    (message: ServerMessage) => {
-      if (message.type === 'welcomeAgent') {
-        saveAgentIdentity(code, { nickname, token: message.token })
-        setView(message.view)
-      } else if (message.type === 'view') {
-        setView(message.view)
-      }
-    },
-    [code, nickname],
-  )
+  const onMessage = useCallback((message: ServerMessage) => {
+    if (message.type === 'welcomeAgent') {
+      saveAgentIdentity({
+        nickname: message.nickname,
+        teamName: message.view.teamName,
+        token: message.token,
+      })
+      setView(message.view)
+    } else if (message.type === 'view') {
+      setView(message.view)
+    } else if (message.type === 'missionArrived') {
+      setNotice(message.name)
+      playSound('arrive')
+    }
+  }, [])
 
-  const { status, closeCode, send } = useRoom({ code, enabled: started, hello, onMessage })
+  const { status, closeCode, send } = useGame({ enabled: started, hello, onMessage })
   usePositionReports(fix, status === 'open', send)
 
   // 導引結果需要參考前一次（避免燈號與邊界警示閃爍），在輸入改變時更新
   const [tracked, setTracked] = useState<{
-    view: AgentRoomView | null
+    view: AgentView | null
     fix: LocationFix | null
     guidance: Guidance
   }>({ view: null, fix: null, guidance: INITIAL_GUIDANCE })
@@ -81,10 +102,14 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
   useGuidanceSounds(guidance)
 
   useEffect(() => {
-    const roomGone = closeCode === CLOSE_CODES.ended || closeCode === CLOSE_CODES.notFound
-    // 被移除的裝置要重新填寫暱稱才能再加入
-    if (roomGone || closeCode === CLOSE_CODES.kicked) forgetAgentIdentity(code)
-  }, [closeCode, code])
+    if (notice === null) return
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  useEffect(() => {
+    if (closeCode !== null && FORGET_CODES.includes(closeCode)) forgetAgentIdentity()
+  }, [closeCode])
 
   async function start() {
     unlockAudio()
@@ -93,18 +118,25 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
   }
 
   function leave() {
-    if (!window.confirm('確定要離開任務嗎？')) return
+    if (!window.confirm('確定要離開隊伍嗎？')) return
     send({ type: 'leave' })
-    forgetAgentIdentity(code)
+    forgetAgentIdentity()
     navigate('/')
   }
 
   if (closeCode !== null) {
+    const rejoin = closeCode === CLOSE_CODES.notFound || closeCode === CLOSE_CODES.badJoinCode
+
     return (
       <main className="page stack">
         <div className="card stack">
           <h1>{CLOSED_MESSAGES[closeCode] ?? '連線已中斷。'}</h1>
-          <Link className="button primary" to="/">
+          {rejoin && (
+            <Link className="button primary" to="/join">
+              重新加入
+            </Link>
+          )}
+          <Link className={rejoin ? 'button' : 'button primary'} to="/">
             回到首頁
           </Link>
         </div>
@@ -116,9 +148,10 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
     return (
       <main className="page stack">
         <div className="card stack">
-          <h1>準備出發，{nickname}</h1>
+          <h1>準備出發，{identity.nickname}</h1>
           <p>
-            任務中會使用你的<strong>定位與手機方向</strong>。指揮官可以在地圖上看到你的位置。
+            你即將加入「{identity.teamName}」。任務中會使用你的<strong>定位與手機方向</strong>
+            ，指揮官與主辦可以在地圖上看到你的位置。
           </p>
           <p className="muted">
             請保持這個畫面開啟、不要鎖屏，否則定位會中斷。建議攜帶行動電源，並隨時注意周遭安全。
@@ -136,13 +169,13 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
 
   const heading = compassHeading ?? fix?.course ?? null
   const angle = guidance.bearing === null ? null : (guidance.bearing - (heading ?? 0) + 360) % 360
-  const banner = getBanner(guidance, view)
+  const banner = getBanner(guidance)
 
   return (
     <main className="agent">
-      <header className="row">
-        <span className="chip">{nickname}</span>
-        <span className="chip">房號 {code}</span>
+      <header className="row wrap">
+        <span className="chip">{identity.nickname}</span>
+        <span className="chip">{view?.teamName ?? identity.teamName}</span>
         <span className={`chip ${status === 'open' ? 'good' : 'warn'}`}>
           {status === 'open' ? '已連線' : '連線中…'}
         </span>
@@ -156,6 +189,12 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
         <h2>{banner.title}</h2>
         <p>{banner.detail}</p>
       </section>
+
+      {notice && (
+        <p className="banner" data-tone="success" role="status">
+          🎉 已抵達任務：{notice}
+        </p>
+      )}
 
       <Compass
         angle={angle}
@@ -194,30 +233,22 @@ function Mission({ code, nickname }: { code: string; nickname: string }) {
         <p className="muted">此瀏覽器無法保持螢幕常亮，請手動關閉自動鎖定。</p>
       )}
 
-      {view && view.missions.length > 0 && (
-        <section className="card stack">
-          <h2>任務清單</h2>
-          <ul className="list">
-            {view.missions.map((mission) => (
-              <li
-                key={mission.id}
-                className={mission.id === view.current?.id ? 'item current' : 'item'}
-              >
-                <span>
-                  {mission.completed ? '✅ ' : ''}
-                  {mission.name}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <section className="card stack">
+        <h2>目前任務</h2>
+        {view?.mission ? (
+          <p className="row wrap center">
+            <strong>{view.mission.name}</strong>
+            {view.mission.arrived && <span className="chip good">已抵達任務</span>}
+          </p>
+        ) : (
+          <p className="muted">指揮官還沒有指派任務。</p>
+        )}
+      </section>
     </main>
   )
 }
 
-function getBanner(guidance: Guidance, view: AgentRoomView | null) {
-  const name = view?.current?.name ?? ''
+function getBanner(guidance: Guidance) {
   const nearEdge = guidance.zone === 'near'
 
   switch (guidance.mode) {
@@ -228,26 +259,26 @@ function getBanner(guidance: Guidance, view: AgentRoomView | null) {
     case 'arrived':
       return {
         tone: nearEdge ? 'warn' : 'success',
-        title: `抵達「${name}」！`,
-        detail: nearEdge ? '注意：你靠近活動範圍邊界。' : '已通知指揮官，等待下一個任務。',
+        title: '已抵達前往點',
+        detail: nearEdge ? '注意：你靠近活動範圍邊界。' : '已通知指揮官，等待下一步指示。',
       }
     case 'standby':
       return {
         tone: nearEdge ? 'warn' : 'info',
         title: '待命中',
-        detail: nearEdge ? '你靠近活動範圍邊界了。' : '等待指揮官指定任務。',
+        detail: nearEdge ? '你靠近活動範圍邊界了。' : '等待指揮官指示前往的地點。',
       }
-    case 'mission':
+    case 'guiding':
       return nearEdge
-        ? { tone: 'warn', title: '接近範圍邊界', detail: `目前任務：${name}` }
-        : { tone: 'info', title: name, detail: '朝指針方向前進。' }
+        ? { tone: 'warn', title: '接近範圍邊界', detail: '小心不要超出活動範圍。' }
+        : { tone: 'info', title: '前往指定地點', detail: '朝指針方向前進。' }
   }
 }
 
-function useGuidanceSounds({ mode, zone, missionId }: Guidance) {
+function useGuidanceSounds({ mode, zone, target }: Guidance) {
   useEffect(() => {
     if (mode === 'arrived') playSound('arrive')
-  }, [mode, missionId])
+  }, [mode, target])
 
   useEffect(() => {
     if (zone === 'outside') playSound('warning')
@@ -255,15 +286,15 @@ function useGuidanceSounds({ mode, zone, missionId }: Guidance) {
   }, [zone])
 
   useEffect(() => {
-    if (missionId) playSound('notice')
-  }, [missionId])
+    if (target) playSound('notice')
+  }, [target])
 }
 
 /** 移動時較常回報，靜止時保持心跳 */
 function usePositionReports(
   fix: LocationFix | null,
   connected: boolean,
-  send: ReturnType<typeof useRoom>['send'],
+  send: ReturnType<typeof useGame>['send'],
 ) {
   const fixRef = useRef(fix)
 

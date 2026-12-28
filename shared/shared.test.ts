@@ -85,7 +85,13 @@ describe('message validation', () => {
 
   it('rejects malformed messages', () => {
     expect(parseClientMessage('not json')).toBeNull()
-    expect(parseClientMessage('{"type":"hello","role":"agent","nickname":"  "}')).toBeNull()
+    expect(
+      parseClientMessage('{"type":"hello","role":"agent","joinCode":"123456","nickname":"  "}'),
+    ).toBeNull()
+    expect(parseClientMessage('{"type":"hello","role":"agent","joinCode":"12345a","nickname":"a"}')).toBeNull()
+    expect(parseClientMessage('{"type":"hello","role":"commander","teamId":"abc"}')).toBeNull()
     expect(parseClientMessage('{"type":"position","position":{"lng":1},"accuracy":1}')).toBeNull()
+    // 指派至少要改變任務或前往點其中之一
+    expect(parseClientMessage('{"type":"assign","agentIds":"all"}')).toBeNull()
   })
 })

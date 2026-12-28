@@ -10,7 +10,8 @@ import { COLORS, toonGradient } from '../three/toon.ts'
 type FlagLayerProps = {
   mapRef: RefObject<MapLibreMap | null>
   missions: Mission[]
-  currentId: string | null
+  /** 目前有特工被指派的任務 */
+  activeIds: string[]
   /** 剛有特工抵達、要顯示徽章的任務 */
   celebrating: string[]
 }
@@ -103,7 +104,7 @@ function Flag({
   )
 }
 
-export default function FlagLayer({ mapRef, missions, currentId, celebrating }: FlagLayerProps) {
+export default function FlagLayer({ mapRef, missions, activeIds, celebrating }: FlagLayerProps) {
   return (
     <div className="map-overlay">
       <Canvas
@@ -120,7 +121,7 @@ export default function FlagLayer({ mapRef, missions, currentId, celebrating }: 
             key={mission.id}
             mapRef={mapRef}
             mission={mission}
-            current={mission.id === currentId}
+            current={activeIds.includes(mission.id)}
             celebrating={celebrating.includes(mission.id)}
           />
         ))}
